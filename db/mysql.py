@@ -1,10 +1,12 @@
 import functools
 import mysql.connector
+from mysql.connector.cursor import MySQLCursor
 
 from db.base import BaseDb, DotDict
 
 
 class MysqlDb(BaseDb):
+    db_type = 'mysql'
     placeholder = '%s'
 
 
@@ -38,9 +40,21 @@ class MysqlDb(BaseDb):
         self.close()
 
 
-    def _row_to_dict(self, cursor, row: tuple) -> DotDict:
+    def _row_to_dict(self, cursor: MySQLCursor, row: tuple) -> DotDict:
         keys = [col[0] for col in cursor.description]
         return DotDict(zip(keys, row))
+
+
+    def _fetch_results(self, cursor: MySQLCursor, dict_row: bool):
+        # insert/update/delete do not produce a result set,
+        #  mysql-connector raises InterfaceError if fetchall() is called on them.
+        if not cursor.description:
+            return []
+
+        results = cursor.fetchall()
+        if dict_row:
+            results = [self._row_to_dict(cursor, row) for row in results]
+        return results
 
 
     def _run_query(self, sql_string: str, params: tuple=None, commit: bool=False, dict_row: bool=True):
@@ -49,10 +63,7 @@ class MysqlDb(BaseDb):
 
         cursor = self.conn.cursor()
         cursor.execute(sql_string, params or ())
-        results = cursor.fetchall()
-
-        if dict_row:
-            results = [self._row_to_dict(cursor, row) for row in results]
+        results = self._fetch_results(cursor, dict_row)
 
         cursor.close()
 
@@ -76,10 +87,7 @@ class MysqlDb(BaseDb):
 
         cursor = self.conn.cursor()
         cursor.executemany(sql_string, params or ())
-        results = cursor.fetchall()
-
-        if dict_row:
-            results = [self._row_to_dict(cursor, row) for row in results]
+        results = self._fetch_results(cursor, dict_row)
 
         cursor.close()
 

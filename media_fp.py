@@ -72,14 +72,7 @@ class MediaFP(ABC):
         if not self.ritual_queue:
             return
 
-        sql = f'''
-        insert into `{board}_images`
-            (media_hash, media, total, banned)
-        values (?, ?, 1, 0) on conflict(media_hash) do update set
-            total = total + 1,
-            media = coalesce(media, excluded.media)
-        ;'''
-        self.ritual_db.db.run_query_many(sql, self.ritual_queue, commit=True)
+        self.ritual_db.upsert_images(board, self.ritual_queue)
         self.ritual_queue = []
 
 

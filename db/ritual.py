@@ -186,21 +186,30 @@ class RitualDb:
         return result
 
 
-    def upsert_image(self, board: str, media_hash: str, media: str | None):
-        if not media_hash:
+    def upsert_images(self, board: str, images: list[tuple[str, str | None]]):
+        if not images:
             return
 
         ph = self.db.placeholder
-        if configs.db_type == 'sqlite':
+        if self.db.db_type == 'sqlite':
             conflict_clause = 'on conflict(media_hash) do update set total = total + 1, media = coalesce(media, excluded.media)'
-        else:
+        elif self.db.db_type == 'mysql':
             conflict_clause = 'on duplicate key update total = total + 1, media = coalesce(media, values(media))'
+        else:
+            raise ValueError(f'Unsupported db_type: {self.db.db_type}')
         sql = f"""
             insert into `{board}_images` (media_hash, media, total, banned)
             values ({ph}, {ph}, 1, 0)
             {conflict_clause};
         """
-        self.db.run_query_tuple(sql, params=(media_hash, media), commit=True)
+        self.db.run_query_many(sql, params=images, commit=True)
+
+
+    def upsert_image(self, board: str, media_hash: str, media: str | None):
+        if not media_hash:
+            return
+
+        self.upsert_images(board, [(media_hash, media)])
 
 
     def upsert_posts(self, board: str, posts: list[dict]):

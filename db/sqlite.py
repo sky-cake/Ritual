@@ -10,6 +10,7 @@ def row_factory(cursor, row: tuple):
 
 
 class SqliteDb(BaseDb):
+    db_type = 'sqlite'
     placeholder = '?'
 
 

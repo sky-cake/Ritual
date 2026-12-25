@@ -8,6 +8,7 @@ class DotDict(dict):
 
 
 class BaseDb(ABC):
+    db_type: str
     placeholder: str
 
     @abstractmethod
