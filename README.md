@@ -17,19 +17,32 @@ Notable features include,
 Ritual will create schemas for you. But note, in the future, when you need database tools, check out https://github.com/sky-cake/asagi-tables.
 
 1. Create a file called `configs.py` using `rename_to_configs.py`, and configure it.
-1. Create a venv and install dependencies,
-    - `uv venv`
-    - `source .venv/bin/activate`
-    - `uv pip install -r requirements.txt`
-        - If you are using mysql, uncomment the mysql-connector package
+1. Create a venv and install dependencies using either uv or pip,
+
+    **uv**
+    ```bash
+    uv venv
+    source .venv/bin/activate
+    uv pip install -r requirements.txt
+    ```
+
+    **pip**
+    ```bash
+    python3 -m venv .venv
+    source .venv/bin/activate
+    python3 -m pip install -r requirements.txt
+    ```
+
+    - If you are using mysql, uncomment the mysql-connector package in `requirements.txt`.
     - Ritual depends on https://github.com/sky-cake/asagi-tables for Sqlite and MySQL schema creation.
-        - Configure the variables in the `install_asagi_tables.sh` file, and then run it.
-1. `python3.12 main.py` to run the scraper.
+        - Configure your database settings in `configs.py`, then run `install_asagi_tables.sh`.
+        - The script generates asagi-tables' `asagi.toml` from `configs.py`. You may want to review it.
+1. `python main.py` to run the scraper.
 
 If you want the program to persist after leaving your shell, you can run Ritual using `screen`, likeso.
 
 1. `screen -S ritual` (you might need to `sudo apt install screen`)
-1. `python3.12 main.py` to run the scraper.
+1. `python main.py` to run the scraper.
 1. `ctrl-A`, `d` to leave the screen
 1. `screen -r ritual` to reattach to the screen
 
