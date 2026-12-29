@@ -1,5 +1,5 @@
 """Generate missing thumbnails from local media using Ritual's ffmpeg and convert helpers.
-Sutra uses the files indexed in scanner_db_path.
+Sutra uses the files indexed in scanner_db_path by default.
 Pause your Ritual instance before running this script and keep it paused until the script finishes.
 """
 
@@ -78,13 +78,13 @@ class Progress:
             print()
 
 
-def missing_asagi(images: str, thumbs: str, progress: Progress) -> Iterator[tuple[str, str]]:
+def missing_on_disk(images: str, thumbs: str, suffix: str, progress: Progress) -> Iterator[tuple[str, str]]:
     existing = None
 
     with os.scandir(images) as entries:
         for entry in entries:
             if entry.is_dir(follow_symlinks=False):
-                yield from missing_asagi(entry.path, os.path.join(thumbs, entry.name), progress)
+                yield from missing_on_disk(entry.path, os.path.join(thumbs, entry.name), suffix, progress)
                 continue
 
             if not entry.is_file():
@@ -104,7 +104,7 @@ def missing_asagi(images: str, thumbs: str, progress: Progress) -> Iterator[tupl
                     if not progress.dry_run:
                         makedir_p(thumbs)
 
-            thumb = stem + 's.jpg'
+            thumb = stem + suffix
             if thumb in existing:
                 continue
 
@@ -112,17 +112,25 @@ def missing_asagi(images: str, thumbs: str, progress: Progress) -> Iterator[tupl
             yield entry.path, os.path.join(thumbs, thumb)
 
 
-def board_stems(boards: Sequence[str]) -> Iterator[str]:
-    queries = [f'select media_hash from `{board}` where media_hash is not null' for board in boards]
+def board_media(boards: Sequence[str], hashes_only: bool = False) -> Iterator[tuple[str, str | None]]:
+    columns = 'media_hash' if hashes_only else 'media_hash, media_orig'
+    queries = [f'select {columns} from `{board}` where media_hash is not null' for board in boards]
 
     with closing(connect()) as conn, closing(conn.cursor()) as cursor:
         cursor.execute(' union all '.join(queries) + ' order by 1')
 
-        for media_hash, _ in groupby(cursor, key=itemgetter(0)):
+        for media_hash, rows in groupby(cursor, key=itemgetter(0)):
             if isinstance(media_hash, bytes):
                 media_hash = media_hash.decode('ascii')
 
-            yield get_fs_safe_b64(media_hash)
+            stem = get_fs_safe_b64(media_hash)
+            if hashes_only:
+                yield stem, None
+                continue
+
+            for _, original in rows:
+                ext = original.rpartition('.')[2] if original and '.' in original else None
+                yield stem, ext
 
 
 def scanner_media(boards: Sequence[str]) -> Iterator[tuple[str, str]]:
@@ -138,18 +146,19 @@ def scanner_media(boards: Sequence[str]) -> Iterator[tuple[str, str]]:
             return
 
         # The scanner indexes filesystem-safe names, but has no board column.
-        for batch in batched(board_stems(boards), 512):
+        stems = (stem for stem, _ in board_media(boards, hashes_only=True))
+        for batch in batched(stems, 512):
             params = ','.join('?' for _ in batch)
             query = sql + f' where h.filename_no_ext in ({params}) order by h.filename_no_ext'
             yield from scanner.execute(query, batch)
 
 
-def missing_sutra(root: Path, boards: Sequence[str], progress: Progress) -> Iterator[tuple[str, str]]:
+def missing_sutra(root: Path, media: Iterator[tuple[str, str | None]], progress: Progress) -> Iterator[tuple[str, str]]:
     images = os.path.join(root, 'img')
     thumbs = os.path.join(root, 'thb')
     prepared = set()
 
-    for stem, rows in groupby(scanner_media(boards), key=itemgetter(0)):
+    for stem, rows in groupby(media, key=itemgetter(0)):
         if not stem or not re.fullmatch(r'[\w-]{2,}={0,2}', stem):
             continue
 
@@ -159,7 +168,8 @@ def missing_sutra(root: Path, boards: Sequence[str], progress: Progress) -> Iter
         if os.path.lexists(target):
             continue
 
-        for _, ext in rows:
+        extensions = {ext for _, ext in rows if ext}
+        for ext in extensions or supported_make_thumbnail_exts:
             if ext not in supported_make_thumbnail_exts:
                 continue
 
@@ -195,21 +205,25 @@ def generate(job: tuple[str, str]) -> tuple[ThumbnailStatus, str | None]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--board', action='append', default=[], help='Restrict to a board (repeatable)')
+    parser.add_argument('--boards', nargs='+', action='extend', default=[], metavar='BOARD', help='Restrict to one or more boards')
+    parser.add_argument(
+        '--no-scanner-db', action='store_true',
+        help='Sutra: check files using the selected boards’ post records, or scan img/ directly if no boards are selected',
+    )
     parser.add_argument('--dry-run', action='store_true', help='Only count missing thumbnails')
     parser.add_argument('--workers', type=int, default=2)
     args = parser.parse_args()
 
-    boards = list(dict.fromkeys(args.board))
+    boards = list(dict.fromkeys(args.boards))
     if any(not re.fullmatch(r'[\w-]+', b) for b in boards):
         parser.error('Invalid board name')
 
     if args.workers < 1:
         parser.error('--workers must be positive')
 
-    if configs.media_fp == 'sutra':
+    if configs.media_fp == 'sutra' and not args.no_scanner_db:
         if not configs.scanner_db_path or not os.path.isfile(configs.scanner_db_path):
-            parser.error('Sutra requires an existing scanner database at scanner_db_path in configs.py')
+            parser.error('Set scanner_db_path in configs.py or use --no-scanner-db')
 
     try:
         assert_thumbnail_deps(logging.getLogger(__name__))
@@ -229,11 +243,16 @@ def main() -> None:
                 boards = [entry.name for entry in entries if os.path.isdir(os.path.join(entry.path, 'image'))]
 
         scans = [
-            missing_asagi(os.path.join(root, b, 'image'), os.path.join(root, b, 'thumb'), progress)
+            missing_on_disk(os.path.join(root, b, 'image'), os.path.join(root, b, 'thumb'), 's.jpg', progress)
             for b in boards
         ]
     elif configs.media_fp == 'sutra':
-        scans = [missing_sutra(root, boards, progress)]
+        if not args.no_scanner_db:
+            scans = [missing_sutra(root, scanner_media(boards), progress)]
+        elif boards:
+            scans = [missing_sutra(root, board_media(boards), progress)]
+        else:
+            scans = [missing_on_disk(os.path.join(root, 'img'), os.path.join(root, 'thb'), '.jpg', progress)]
     else:
         parser.error('Unknown media_fp')
 
